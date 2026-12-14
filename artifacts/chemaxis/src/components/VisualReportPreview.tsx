@@ -104,11 +104,12 @@ export function VisualReportPreview({ report }: { report: VisualReport }) {
       </div>
       <div className="space-y-5 p-5">
         {report.sections.map((section) => (
-          <section key={section.title} className="rounded-xl border border-[#E2E8F0] p-4">
+          <section key={section.title} className="break-inside-avoid rounded-xl border border-[#E2E8F0] p-4">
             <div className="mb-3"><h3 className="font-bold text-[#1E293B]">{section.title}</h3><p className="mt-1 text-xs text-[#64748B]">{section.chart.title}{section.chart.unit ? ` · ${section.chart.unit}` : ""}</p></div>
             <div className="h-52"><ChartCanvas chart={section.chart} /></div>
             {section.chart.annotation && <p className="mt-3 rounded-lg bg-[#F1F8F5] px-3 py-2 text-xs font-medium text-[#2D4A46]">Insight: {section.chart.annotation}</p>}
             {section.summary && <p className="mt-3 text-sm leading-relaxed text-[#475569]">{section.summary}</p>}
+            {section.keyInsight && <p className="mt-3 border-l-4 border-[#D97706] bg-amber-50 px-3 py-2 text-sm font-medium text-[#1E293B]"><span className="font-bold text-[#B45309]">Key takeaway: </span>{section.keyInsight}</p>}
           </section>
         ))}
       </div>

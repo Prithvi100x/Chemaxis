@@ -2,7 +2,9 @@ import React, { useEffect, useState } from "react";
 import { useLocation } from "wouter";
 import { useAuth } from "@/lib/auth-context";
 import { api, type GeneratedReport, type ReportMetrics } from "@/lib/api";
-import { FlaskConical, Download, FileText, Clock, CheckCircle2, AlertCircle, ArrowRight, LogOut, Zap, Cpu, Loader2 } from "lucide-react";
+import { isInProgress, POLL_INTERVAL_MS } from "@/lib/use-generated-report";
+import { LANGUAGE_LABELS } from "@/lib/languages";
+import { FlaskConical, Download, FileText, Clock, CheckCircle2, AlertCircle, ArrowRight, LogOut, Zap, Cpu, Loader2, Eye, RefreshCw } from "lucide-react";
 
 function MetricsPill({ metrics }: { metrics: ReportMetrics }) {
   const secs = metrics.generationMs != null ? (metrics.generationMs / 1000).toFixed(1) : null;
@@ -36,6 +38,14 @@ function MetricsPill({ metrics }: { metrics: ReportMetrics }) {
   );
 }
 
+function summaryPreview(r: GeneratedReport): string {
+  const text = r.content?.visualReport?.executiveSummary
+    ?? r.content?.sections?.["Executive Summary"]
+    ?? Object.values(r.content?.sections ?? {})[0]
+    ?? "";
+  return text.length > 300 ? `${text.substring(0, 300)}…` : text;
+}
+
 function StatusBadge({ status }: { status: string }) {
   const cfg: Record<string, { color: string; label: string; Icon: typeof Clock }> = {
     done: { color: "text-green-700 bg-green-50 border-green-200", label: "Ready to Download", Icon: CheckCircle2 },
@@ -60,6 +70,8 @@ export default function MyReports() {
   const [loading, setLoading] = useState(true);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState("");
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const anyInProgress = reports.some(r => isInProgress(r.status));
 
   useEffect(() => {
     if (!authLoading && !user) setLocation("/login");
@@ -75,6 +87,28 @@ export default function MyReports() {
       .catch(() => {})
       .finally(() => setLoading(false));
   }, [user]);
+
+  // While any report is still generating, refresh the list so its status updates on its own.
+  useEffect(() => {
+    if (!user || !anyInProgress) return;
+    const timer = setInterval(() => {
+      api.generate.myReports().then(setReports).catch(() => {});
+    }, POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [user, anyInProgress]);
+
+  const handleRetry = async (r: GeneratedReport) => {
+    setRetryingId(r.id);
+    setDownloadError("");
+    try {
+      await api.generate.start(r.reportId, r.targetLanguage, r.customNotes ?? undefined);
+      setReports(await api.generate.myReports());
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : "Failed to start a new generation");
+    } finally {
+      setRetryingId(null);
+    }
+  };
 
   const handleLogout = async () => { await logout(); setLocation("/"); };
 
@@ -110,7 +144,7 @@ export default function MyReports() {
       <div className="max-w-4xl mx-auto px-6 py-10">
         <div className="mb-8">
           <h1 className="text-2xl font-bold text-[#1E293B] mb-1">My Reports</h1>
-          <p className="text-[#64748B] text-sm">All your reports are listed here. Click "Download PDF" to save a report to your device.</p>
+          <p className="text-[#64748B] text-sm">All your reports are listed here. Open one to read it in the app, or click "Download PDF" to save it to your device.</p>
         </div>
 
         {downloadError && (
@@ -140,17 +174,38 @@ export default function MyReports() {
                   <div className="flex items-start justify-between gap-4">
                     <div className="flex-1">
                       <div className="flex items-center gap-2 mb-1">
-                        <h3 className="font-bold text-[#1E293B]">{r.reportTitle ?? "Report"}</h3>
+                        {r.status === "done" ? (
+                          <a href={`/my-reports/${r.id}`} className="font-bold text-[#1E293B] hover:text-[#2D4A46] hover:underline">{r.reportTitle ?? "Report"}</a>
+                        ) : (
+                          <h3 className="font-bold text-[#1E293B]">{r.reportTitle ?? "Report"}</h3>
+                        )}
                         <span className="text-xs bg-[#F1F5F9] text-[#64748B] px-2 py-0.5 rounded-full">{r.reportCategory}</span>
                       </div>
                       <div className="flex items-center gap-4 text-xs text-[#94A3B8] mt-1">
                         <span>Generated {new Date(r.createdAt).toLocaleDateString()}</span>
-                        <span>Language: {r.targetLanguage.toUpperCase()}</span>
+                        <span>Language: {LANGUAGE_LABELS[r.targetLanguage] ?? r.targetLanguage.toUpperCase()}</span>
                         {r.customNotes && <span className="truncate max-w-[200px]">Focus: {r.customNotes}</span>}
                       </div>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
                       <StatusBadge status={r.status} />
+                      {r.status === "done" && (
+                        <a
+                          href={`/my-reports/${r.id}`}
+                          className="flex items-center gap-1.5 border border-[#E2E8F0] text-[#475569] text-sm font-semibold px-4 py-2 rounded-xl hover:border-[#2D4A46] hover:text-[#2D4A46] transition-colors"
+                        >
+                          <Eye className="w-4 h-4" /> View
+                        </a>
+                      )}
+                      {r.status === "error" && (
+                        <button
+                          onClick={() => handleRetry(r)}
+                          disabled={retryingId !== null}
+                          className="flex items-center gap-1.5 bg-[#2D4A46] text-white text-sm font-semibold px-4 py-2 rounded-xl hover:bg-[#1E3330] transition-colors disabled:opacity-60"
+                        >
+                          {retryingId === r.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} Try Again
+                        </button>
+                      )}
                       {canDownload ? (
                         <button
                           onClick={() => handleDownload(r.id)}
@@ -172,12 +227,10 @@ export default function MyReports() {
 
                   {r.metrics && <MetricsPill metrics={r.metrics} />}
 
-                  {r.status === "done" && r.content?.sections && (
+                  {r.status === "done" && summaryPreview(r) && (
                     <div className="mt-4 p-4 bg-[#FAFAF8] rounded-xl border border-[#E2E8F0]">
                       <p className="text-xs font-semibold text-[#94A3B8] uppercase tracking-wider mb-2">Summary Preview</p>
-                      <p className="text-sm text-[#475569] leading-relaxed">
-                        {(r.content.sections["Executive Summary"] ?? Object.values(r.content.sections)[0] ?? "").substring(0, 300)}…
-                      </p>
+                      <p className="text-sm text-[#475569] leading-relaxed">{summaryPreview(r)}</p>
                     </div>
                   )}
                 </div>

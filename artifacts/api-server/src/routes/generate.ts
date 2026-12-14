@@ -19,6 +19,23 @@ const VISUALIZATION_TYPES = [
   "scatter", "bubble", "funnel", "timeline", "flow",
 ] as const;
 
+// A generation runs in the background of the request that started it. If the server
+// restarts mid-generation the record would stay "processing" forever, so anything
+// older than the worst-case retry budget (2 models x 2 attempts x 90s, plus waits)
+// is treated as failed, which lets the user retry it.
+const STALE_GENERATION_MS = 10 * 60 * 1000;
+
+async function failStaleGenerations(userId: string): Promise<void> {
+  await GeneratedReport.updateMany(
+    {
+      userId,
+      status: { $in: ["processing", "pending"] },
+      createdAt: { $lt: new Date(Date.now() - STALE_GENERATION_MS) },
+    },
+    { $set: { status: "error" } },
+  );
+}
+
 type VisualizationType = (typeof VISUALIZATION_TYPES)[number];
 type VisualDatum = { label: string; value: number; secondaryValue?: number; size?: number };
 type VisualChart = { type: VisualizationType; title: string; unit: string; annotation: string; data: VisualDatum[] };
@@ -228,12 +245,18 @@ router.get("/generated/:id", requireAuth, async (req, res) => {
     return;
   }
   try {
+    await failStaleGenerations(userId);
     const generated = await GeneratedReport.findOne({ _id: genId, userId });
     if (!generated) {
       res.status(404).json({ error: "Not found" });
       return;
     }
-    res.json(generated.toJSON());
+    const report = await Report.findById(generated.get("reportId"), "title category");
+    res.json({
+      ...generated.toJSON(),
+      reportTitle: report?.get("title") ?? null,
+      reportCategory: report?.get("category") ?? null,
+    });
   } catch (error) {
     req.log.error({ err: error }, "Get generated report error");
     res.status(500).json({ error: "Failed to fetch generated report" });
@@ -242,6 +265,7 @@ router.get("/generated/:id", requireAuth, async (req, res) => {
 
 router.get("/my-reports", requireAuth, async (req, res) => {
   try {
+    await failStaleGenerations(req.jwtUser!.userId);
     const generated = await GeneratedReport.find({ userId: req.jwtUser!.userId })
       .populate("reportId", "title category")
       .sort({ createdAt: -1 });

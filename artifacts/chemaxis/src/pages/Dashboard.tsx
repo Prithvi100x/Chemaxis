@@ -98,7 +98,7 @@ export default function Dashboard() {
             </div>
           ) : (
             <div className="space-y-3">
-              {myReports.slice(-5).reverse().map(r => (
+              {myReports.slice(0, 5).map(r => (
                 <div key={r.id} className="flex items-center justify-between p-4 rounded-xl bg-[#FAFAF8] border border-[#E2E8F0]">
                   <div>
                     <div className="font-medium text-[#1E293B] text-sm">{r.reportTitle ?? "Report"}</div>
@@ -107,7 +107,7 @@ export default function Dashboard() {
                   <div className="flex items-center gap-3">
                     <StatusBadge status={r.status} />
                     {r.status === "done" && (
-                      <a href={`/my-reports`} className="text-xs text-[#2D4A46] font-semibold hover:underline">Download →</a>
+                      <a href={`/my-reports/${r.id}`} className="text-xs text-[#2D4A46] font-semibold hover:underline">View →</a>
                     )}
                   </div>
                 </div>

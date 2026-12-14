@@ -11,6 +11,7 @@ import Dashboard from "@/pages/Dashboard";
 import Reports from "@/pages/Reports";
 import ReportDetail from "@/pages/ReportDetail";
 import MyReports from "@/pages/MyReports";
+import ViewReport from "@/pages/ViewReport";
 
 const queryClient = new QueryClient();
 
@@ -24,6 +25,7 @@ function Router() {
       <Route path="/reports" component={Reports} />
       <Route path="/reports/:id" component={ReportDetail} />
       <Route path="/my-reports" component={MyReports} />
+      <Route path="/my-reports/:id" component={ViewReport} />
       <Route component={NotFound} />
     </Switch>
   );
