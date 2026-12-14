@@ -323,8 +323,17 @@ router.get("/generated/:id/download", requireAuth, async (req, res) => {
     const pages = doc.bufferedPageRange();
     for (let i = 0; i < pages.count; i++) {
       doc.switchToPage(pages.start + i);
+      // The footer sits inside the bottom margin. Without lifting the margin,
+      // pdfkit treats the text as overflow and adds a blank page per footer.
+      const bottomMargin = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
       doc.fill("#94A3B8").fontSize(8).font("Helvetica")
-        .text(`ChemAxis Intelligence Report | Page ${i + 1} of ${pages.count}`, 60, doc.page.height - 40, { align: "center" });
+        .text(`ChemAxis Intelligence Report | Page ${i + 1} of ${pages.count}`, 60, doc.page.height - 40, {
+          align: "center",
+          width: doc.page.width - 120,
+          lineBreak: false,
+        });
+      doc.page.margins.bottom = bottomMargin;
     }
 
     doc.end();

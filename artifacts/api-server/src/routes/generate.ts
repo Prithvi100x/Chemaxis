@@ -4,8 +4,8 @@ import { Report, GeneratedReport } from "@workspace/db";
 import { requireAuth } from "../middleware/auth.js";
 
 const router = Router();
-const PRIMARY_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
-const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-2.5-flash-lite";
+const PRIMARY_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash";
+const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-3.5-flash-lite";
 const MODELS = [PRIMARY_MODEL, FALLBACK_MODEL].filter((model, index, models) => models.indexOf(model) === index);
 const LANGUAGES: Record<string, string> = {
   en: "English",
@@ -140,7 +140,7 @@ async function generateReport(systemPrompt: string, userPrompt: string) {
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemPrompt }] },
               contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-              generationConfig: { maxOutputTokens: 8192, temperature: 0.3, responseMimeType: "application/json" },
+              generationConfig: { maxOutputTokens: 16384, temperature: 0.3, responseMimeType: "application/json" },
             }),
           },
         );
