@@ -4,14 +4,8 @@ import { useAuth } from "@/lib/auth-context";
 import { api, type Report, type GeneratedReport } from "@/lib/api";
 import { FlaskConical, FileText, Download, ShoppingCart, Loader2, CheckCircle2, Globe, ArrowLeft, ChevronDown, ChevronUp, AlertCircle, RefreshCw } from "lucide-react";
 import { VisualReportPreview } from "@/components/VisualReportPreview";
+import { LANGUAGES } from "@/lib/languages";
 
-const LANGUAGES = [
-  { code: "en", label: "English" },
-  { code: "zh", label: "Chinese (Simplified)" },
-  { code: "ar", label: "Arabic" },
-  { code: "de", label: "German" },
-  { code: "fr", label: "French" },
-];
 
 export default function ReportDetail() {
   const [, params] = useRoute("/reports/:id");
@@ -245,6 +239,9 @@ export default function ReportDetail() {
                       {downloading ? <><Loader2 className="w-4 h-4 animate-spin" /> Downloading…</> : <><Download className="w-4 h-4" /> Download PDF</>}
                     </button>
                   )}
+                  <a href={`/my-reports/${genReport.id}`} className="block w-full py-2 text-center text-sm font-semibold text-[#2D4A46] border border-[#2D4A46] rounded-xl hover:bg-[#F1F8F5]">
+                    Open full report
+                  </a>
                   <button onClick={() => setGenReport(null)} className="w-full py-2 text-sm text-[#64748B] hover:text-[#2D4A46] border border-[#E2E8F0] rounded-xl">
                     Start over with different options
                   </button>

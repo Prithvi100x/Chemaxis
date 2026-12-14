@@ -43,6 +43,8 @@ app.use(
       callback(allowed ? null : new Error("CORS: origin not allowed"), allowed);
     },
     credentials: true,
+    // The frontend reads the PDF filename from this header on cross-origin downloads.
+    exposedHeaders: ["Content-Disposition"],
   }),
 );
 
