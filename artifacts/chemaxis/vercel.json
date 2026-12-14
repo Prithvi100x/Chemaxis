@@ -1,6 +1,3 @@
 {
-  "buildCommand": "node vercel-build.mjs",
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/index.html" }
-  ]
+  "buildCommand": "node vercel-build.mjs"
 }
