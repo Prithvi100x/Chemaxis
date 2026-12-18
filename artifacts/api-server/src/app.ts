@@ -10,7 +10,8 @@ import "./types/session.js";
 
 const app: Express = express();
 
-app.set("trust proxy", 1);
+// Render's load balancer, plus the frontend's /api proxy on Vercel for most traffic.
+app.set("trust proxy", 2);
 
 app.use(
   pinoHttp({
