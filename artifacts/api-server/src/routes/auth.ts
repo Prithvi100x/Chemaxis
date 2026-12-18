@@ -1,6 +1,7 @@
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
+import { randomBytes } from "node:crypto";
 import { User } from "@workspace/db";
 import { signToken, COOKIE_NAME, COOKIE_OPTIONS, CLEAR_COOKIE_OPTIONS } from "../lib/jwt.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -87,24 +88,83 @@ function getGoogleCallbackUrl(req: import("express").Request): string {
   return `${req.protocol}://${host}/api/auth/google/callback`;
 }
 
+// The frontend and API can live on different domains (Vercel + Render), so every
+// redirect at the end of the Google flow must go back to the frontend's origin, not
+// to a relative path on the API host.
+function originOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function configuredFrontendOrigins(): string[] {
+  const list = [process.env.FRONTEND_URL, ...(process.env.ALLOWED_ORIGINS?.split(",") ?? [])];
+  return list.map((o) => originOf(o?.trim())).filter((o): o is string => !!o);
+}
+
+// Pick where to send the user back to: the page that started sign-in when it is a known
+// frontend (or, with nothing configured, any frontend that started the flow), otherwise
+// FRONTEND_URL / the first allowed origin. Falls back to "" (same origin as the API).
+function resolveFrontendOrigin(req: import("express").Request): string {
+  const configured = configuredFrontendOrigins();
+  const referer = originOf(req.get("referer"));
+  const apiOrigin = `${req.protocol}://${req.get("host")}`;
+  if (referer && referer !== apiOrigin) {
+    if (configured.length === 0 || configured.includes(referer)) return referer;
+  }
+  return configured[0] ?? "";
+}
+
+const OAUTH_STATE_COOKIE = "g_oauth_state";
+const OAUTH_STATE_OPTIONS = { httpOnly: true, secure: true, sameSite: "lax" as const, path: "/api/auth/google", maxAge: 10 * 60 * 1000 };
+
+function readOAuthState(req: import("express").Request): { state: string; returnTo: string } | null {
+  const raw = req.cookies?.[OAUTH_STATE_COOKIE];
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed = JSON.parse(raw) as { state?: unknown; returnTo?: unknown };
+    if (typeof parsed.state !== "string" || typeof parsed.returnTo !== "string") return null;
+    return { state: parsed.state, returnTo: parsed.returnTo };
+  } catch {
+    return null;
+  }
+}
+
 router.get("/auth/google", (req, res) => {
+  const frontend = resolveFrontendOrigin(req);
   const clientId = process.env.GOOGLE_CLIENT_ID;
-  if (!clientId) { res.redirect("/login?error=google_not_configured"); return; }
+  if (!clientId) { res.redirect(`${frontend}/login?error=google_not_configured`); return; }
   const callbackUrl = getGoogleCallbackUrl(req);
+  const state = randomBytes(16).toString("hex");
+  res.cookie(OAUTH_STATE_COOKIE, JSON.stringify({ state, returnTo: frontend }), OAUTH_STATE_OPTIONS);
   const params = new URLSearchParams({
     client_id: clientId, redirect_uri: callbackUrl,
     response_type: "code", scope: "openid email profile",
-    access_type: "online", prompt: "select_account",
+    access_type: "online", prompt: "select_account", state,
   });
   res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params}`);
 });
 
 router.get("/auth/google/callback", async (req, res) => {
-  const { code, error } = req.query as Record<string, string>;
-  if (error || !code) { res.redirect("/login?error=google_cancelled"); return; }
+  const { code, error, state } = req.query as Record<string, string | undefined>;
+  const saved = readOAuthState(req);
+  res.clearCookie(OAUTH_STATE_COOKIE, { ...OAUTH_STATE_OPTIONS, maxAge: undefined });
+  const frontend = saved?.returnTo ?? resolveFrontendOrigin(req);
+  const fail = (reason: string) => res.redirect(`${frontend}/login?error=${reason}`);
+
+  if (error || !code) { fail("google_cancelled"); return; }
+  if (!saved || !state || saved.state !== state) {
+    req.log.warn("Google OAuth state mismatch");
+    fail("google_failed");
+    return;
+  }
   const clientId = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-  if (!clientId || !clientSecret) { res.redirect("/login?error=google_not_configured"); return; }
+  if (!clientId || !clientSecret) { fail("google_not_configured"); return; }
   try {
     const callbackUrl = getGoogleCallbackUrl(req);
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
@@ -112,13 +172,17 @@ router.get("/auth/google/callback", async (req, res) => {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ code, client_id: clientId, client_secret: clientSecret, redirect_uri: callbackUrl, grant_type: "authorization_code" }),
     });
-    const tokenData = (await tokenRes.json()) as { access_token?: string; error?: string };
-    if (!tokenData.access_token) { res.redirect("/login?error=google_failed"); return; }
+    const tokenData = (await tokenRes.json()) as { access_token?: string; error?: string; error_description?: string };
+    if (!tokenData.access_token) {
+      req.log.warn({ error: tokenData.error, description: tokenData.error_description }, "Google token exchange failed");
+      fail("google_failed");
+      return;
+    }
     const userInfoRes = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
     });
     const gUser = (await userInfoRes.json()) as { id: string; email: string; name: string; picture?: string };
-    if (!gUser.email || !gUser.id) { res.redirect("/login?error=google_failed"); return; }
+    if (!gUser.email || !gUser.id) { fail("google_failed"); return; }
     let user = await User.findOne({ $or: [{ googleId: gUser.id }, { email: gUser.email }] });
     if (user) {
       if (!user.get("googleId")) {
@@ -128,13 +192,11 @@ router.get("/auth/google/callback", async (req, res) => {
       user = await User.create({ name: gUser.name, email: gUser.email, googleId: gUser.id, avatarUrl: gUser.picture ?? null });
     }
     const token = signToken({ userId: user._id.toString(), name: user.get("name"), email: user.get("email") });
-    const frontendUrl = process.env.FRONTEND_URL ?? "";
     res.cookie(COOKIE_NAME, token, COOKIE_OPTIONS);
-    res.redirect(`${frontendUrl}/dashboard`);
+    res.redirect(`${frontend}/dashboard`);
   } catch (err) {
     req.log.error({ err }, "Google OAuth callback error");
-    const frontendUrl = process.env.FRONTEND_URL ?? "";
-    res.redirect(`${frontendUrl}/login?error=google_failed`);
+    fail("google_failed");
   }
 });
 
