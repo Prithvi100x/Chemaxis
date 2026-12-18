@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { randomBytes } from "node:crypto";
 import { User } from "@workspace/db";
-import { signToken, COOKIE_NAME, COOKIE_OPTIONS, CLEAR_COOKIE_OPTIONS } from "../lib/jwt.js";
+import { signToken, signHandoffToken, verifyHandoffToken, signOAuthState, verifyOAuthState, COOKIE_NAME, COOKIE_OPTIONS, CLEAR_COOKIE_OPTIONS } from "../lib/jwt.js";
 import { requireAuth } from "../middleware/auth.js";
 
 const router = Router();
@@ -119,19 +119,13 @@ function resolveFrontendOrigin(req: import("express").Request): string {
   return configured[0] ?? "";
 }
 
-const OAUTH_STATE_COOKIE = "g_oauth_state";
-const OAUTH_STATE_OPTIONS = { httpOnly: true, secure: true, sameSite: "lax" as const, path: "/api/auth/google", maxAge: 10 * 60 * 1000 };
+const OAUTH_NONCE_COOKIE = "g_oauth_nonce";
+const OAUTH_NONCE_OPTIONS = { httpOnly: true, secure: true, sameSite: "lax" as const, path: "/api/auth/google", maxAge: 10 * 60 * 1000 };
 
-function readOAuthState(req: import("express").Request): { state: string; returnTo: string } | null {
-  const raw = req.cookies?.[OAUTH_STATE_COOKIE];
-  if (typeof raw !== "string") return null;
-  try {
-    const parsed = JSON.parse(raw) as { state?: unknown; returnTo?: unknown };
-    if (typeof parsed.state !== "string" || typeof parsed.returnTo !== "string") return null;
-    return { state: parsed.state, returnTo: parsed.returnTo };
-  } catch {
-    return null;
-  }
+function takeNonceCookie(req: import("express").Request, res: import("express").Response): string | null {
+  const nonce = req.cookies?.[OAUTH_NONCE_COOKIE];
+  res.clearCookie(OAUTH_NONCE_COOKIE, { ...OAUTH_NONCE_OPTIONS, maxAge: undefined });
+  return typeof nonce === "string" && nonce ? nonce : null;
 }
 
 router.get("/auth/google", (req, res) => {
@@ -139,28 +133,34 @@ router.get("/auth/google", (req, res) => {
   const clientId = process.env.GOOGLE_CLIENT_ID;
   if (!clientId) { res.redirect(`${frontend}/login?error=google_not_configured`); return; }
   const callbackUrl = getGoogleCallbackUrl(req);
-  const state = randomBytes(16).toString("hex");
-  res.cookie(OAUTH_STATE_COOKIE, JSON.stringify({ state, returnTo: frontend }), OAUTH_STATE_OPTIONS);
+  const nonce = randomBytes(16).toString("hex");
+  res.cookie(OAUTH_NONCE_COOKIE, nonce, OAUTH_NONCE_OPTIONS);
   const params = new URLSearchParams({
     client_id: clientId, redirect_uri: callbackUrl,
     response_type: "code", scope: "openid email profile",
-    access_type: "online", prompt: "select_account", state,
+    access_type: "online", prompt: "select_account",
+    state: signOAuthState({ nonce, returnTo: frontend }),
   });
   res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params}`);
 });
 
 router.get("/auth/google/callback", async (req, res) => {
   const { code, error, state } = req.query as Record<string, string | undefined>;
-  const saved = readOAuthState(req);
-  res.clearCookie(OAUTH_STATE_COOKIE, { ...OAUTH_STATE_OPTIONS, maxAge: undefined });
+  const saved = state ? verifyOAuthState(state) : null;
   const frontend = saved?.returnTo ?? resolveFrontendOrigin(req);
   const fail = (reason: string) => res.redirect(`${frontend}/login?error=${reason}`);
 
   if (error || !code) { fail("google_cancelled"); return; }
-  if (!saved || !state || saved.state !== state) {
-    req.log.warn("Google OAuth state mismatch");
+  if (!saved) {
+    req.log.warn("Google OAuth state invalid or expired");
     fail("google_failed");
     return;
+  }
+  // When the flow started on this same host, check the nonce here; otherwise the
+  // finish step on the frontend's domain checks it.
+  if (!saved.returnTo) {
+    const nonce = takeNonceCookie(req, res);
+    if (nonce !== saved.nonce) { req.log.warn("Google OAuth nonce mismatch"); fail("google_failed"); return; }
   }
   const clientId = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
@@ -191,13 +191,32 @@ router.get("/auth/google/callback", async (req, res) => {
     } else {
       user = await User.create({ name: gUser.name, email: gUser.email, googleId: gUser.id, avatarUrl: gUser.picture ?? null });
     }
-    const token = signToken({ userId: user._id.toString(), name: user.get("name"), email: user.get("email") });
-    res.cookie(COOKIE_NAME, token, COOKIE_OPTIONS);
-    res.redirect(`${frontend}/dashboard`);
+    const payload = { userId: user._id.toString(), name: user.get("name") as string, email: user.get("email") as string };
+    if (saved.returnTo) {
+      // Finish on the frontend's domain (its /api proxy) so the session cookie is first-party there.
+      res.redirect(`${saved.returnTo}/api/auth/google/finish?token=${encodeURIComponent(signHandoffToken(payload, saved.nonce))}`);
+    } else {
+      res.cookie(COOKIE_NAME, signToken(payload), COOKIE_OPTIONS);
+      res.redirect("/dashboard");
+    }
   } catch (err) {
     req.log.error({ err }, "Google OAuth callback error");
     fail("google_failed");
   }
+});
+
+router.get("/auth/google/finish", (req, res) => {
+  const token = typeof req.query.token === "string" ? req.query.token : "";
+  const handoff = token ? verifyHandoffToken(token) : null;
+  const nonce = takeNonceCookie(req, res);
+  if (!handoff || !nonce || handoff.nonce !== nonce) {
+    req.log.warn("Google OAuth finish rejected");
+    res.redirect("/login?error=google_failed");
+    return;
+  }
+  const { userId, name, email } = handoff;
+  res.cookie(COOKIE_NAME, signToken({ userId, name, email }), COOKIE_OPTIONS);
+  res.redirect("/dashboard");
 });
 
 export default router;
